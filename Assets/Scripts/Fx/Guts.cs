@@ -4,7 +4,8 @@ using UnityEngine;
 /// Evisceração: alças de intestino (corda Verlet presa na ferida) e pedaços de órgão que saem do corpo.
 public static class Guts
 {
-    public static readonly Color C_GUT = new Color(0.86f, 0.55f, 0.5f), C_GUT_DARK = new Color(0.6f, 0.22f, 0.22f);
+    // víscera molhada e suja de sangue: bem mais vermelha que a pele, para as alças não parecerem membros esticados
+    public static readonly Color C_GUT = new Color(0.74f, 0.34f, 0.33f), C_GUT_DARK = new Color(0.38f, 0.06f, 0.07f);
     public const int MAX_PER_PART = 2, MAX_CHAINS = 24;
     static readonly List<GutRope> chains = new List<GutRope>();
 
@@ -26,6 +27,20 @@ public static class Guts
         Game.LogEvent($"[b]EVISCERAÇÃO:[/b] vísceras expostas — {part.def.name}", new Color(1, 0.35f, 0.3f));
     }
 
+    /// Pedaços dos órgãos destruídos da parte saindo do corpo (tronco aberto por explosão ou corte).
+    public static void Eject(DummyPart part, Vector3 posW, Vector3 nrmW, int max)
+    {
+        int n = 0;
+        foreach (var o in part.organs)
+        {
+            if (n >= max) break;
+            if (!o.destroyed && o.hp > o.max * 0.4f) continue;
+            Chunk(posW + nrmW * 0.03f + U.RandomUnit() * 0.03f, (nrmW + U.RandomUnit() * 0.5f).normalized, false, part, o.def.color);
+            n++;
+        }
+        for (; n < max; n++) Chunk(posW + nrmW * 0.03f, (nrmW + U.RandomUnit() * 0.6f).normalized, part.partId == "chest", part);
+    }
+
     static void Intestine(DummyPart part, Vector3 localPos, Vector3 posW, Vector3 nrmW, int segs)
     {
         var go = new GameObject("intestino");
@@ -40,13 +55,13 @@ public static class Guts
         }
     }
 
-    static void Chunk(Vector3 posW, Vector3 nrmW, bool chest, DummyPart part)
+    static void Chunk(Vector3 posW, Vector3 nrmW, bool chest, DummyPart part, Color? tint = null)
     {
         var go = new GameObject("viscera");
         go.layer = Game.LAYER_PROPS;
         var sz = new Vector3(U.RandRange(0.05f, 0.08f), U.RandRange(0.03f, 0.05f), U.RandRange(0.04f, 0.07f));
         var sc = go.AddComponent<SphereCollider>(); sc.radius = sz.y;
-        var colr = chest ? Anatomy.C_LUNG : U.Pick(new[] { Anatomy.C_LIVER, Anatomy.C_STOMACH, Anatomy.C_SPLEEN, Anatomy.C_GUT });
+        var colr = tint ?? (chest ? Anatomy.C_LUNG : U.Pick(new[] { Anatomy.C_LIVER, Anatomy.C_STOMACH, Anatomy.C_SPLEEN, Anatomy.C_GUT }));
         var vis = Prims.Visual("m", Prims.Sphere(0.5f, 1f, 12, 6), Mats.Wet(colr), go.transform);
         vis.transform.localScale = sz * 2f;
         var rb = go.AddComponent<Rigidbody>();
@@ -88,8 +103,11 @@ public class GutRope : MonoBehaviour
         segs = new Transform[n];
         for (int i = 0; i < n; i++)
         {
-            var c = Color.Lerp(Guts.C_GUT, Guts.C_GUT_DARK, i % 3 == 2 ? 0.4f : U.Randf() * 0.15f);
+            var c = Color.Lerp(Guts.C_GUT, Guts.C_GUT_DARK, i % 3 == 2 ? 0.55f : U.Randf() * 0.3f);
             segs[i] = Prims.Visual("seg", mesh, Mats.Wet(c), transform).transform;
+            // gomos: alças alternam de espessura, como intestino de verdade
+            float bulge = i % 2 == 0 ? 1.18f : 0.85f;
+            segs[i].localScale = new Vector3(bulge, 1f, bulge);
         }
         GroundAll();
         Draw();

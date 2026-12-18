@@ -897,3 +897,321 @@ public class WoundTest : MonoBehaviour
         yield return null;
     }
 }
+
+/// Explosão perto e grudada no boneco (--blasttest --shots-blast=<pasta>): pendência 07. Mede o esticamento da pele
+/// (membros que viram "fitas") e se o tronco abriu; falha com critério numérico.
+public class BlastTest : MonoBehaviour
+{
+    int fails;
+    void Check(bool ok, string what) { Debug.Log((ok ? "  OK    " : "  FALHA ") + what); if (!ok) fails++; }
+
+    IEnumerator Start()
+    {
+        yield return new WaitForSeconds(0.6f);
+        string dir = "";
+        foreach (var a in System.Environment.GetCommandLineArgs()) if (a.StartsWith("--shots-blast=")) dir = a.Substring(14);
+        Camera cam = null;
+        if (dir != "")
+        {
+            Directory.CreateDirectory(dir);
+            var go = new GameObject("blastcam"); cam = go.AddComponent<Camera>();
+            cam.fieldOfView = 50; cam.nearClipPlane = 0.03f; go.AddComponent<MirrorCamera>(); cam.depth = 10;
+        }
+        var cases = new (string name, string part, Vector3 local, float power, int runs)[]
+        {
+            ("controle_arremesso", "chest", Vector3.zero, 0f, 2),     // sem corte: quanto a pele estica só com a pose
+            ("c4_peito", "chest", new Vector3(0f, 0.02f, 0.13f), 2.3f, 3),
+            ("c4_coxa", "thigh_l", new Vector3(0f, 0f, 0.08f), 2.3f, 2),
+            ("c4_barriga", "abdomen", new Vector3(0f, 0f, 0.12f), 2.3f, 2),
+            ("granada_pes", "foot_r", new Vector3(0.25f, -0.05f, 0.2f), 1f, 2),
+            ("c4_braco", "upper_arm_r", new Vector3(0f, 0f, 0.06f), 2.3f, 2),
+            ("c4_cabeca", "head", new Vector3(0f, 0f, 0.11f), 2.3f, 2),
+        };
+        foreach (var cs in cases)
+            for (int run = 0; run < cs.runs; run++)
+            {
+                foreach (var od in Game.dummies) if (od) Destroy(od.gameObject);
+                Game.dummies.Clear();
+                Game.blood.ClearAll();
+                var d = Game.main.SpawnDummy(new Vector3(0f, 0.005f, -5.5f), Quaternion.identity);
+                d.holdStill = true;
+                yield return new WaitForSeconds(0.5f);
+                var p = d.parts[cs.part];
+                var at = p.Xform.Apply(cs.local);
+                string tag = $"{cs.name}#{run}";
+                if (cam != null && run == 0) yield return Snap(cam, d.Center(), new Vector3(1.8f, 0.6f, 2.4f), dir, cs.name + "_0antes");
+                if (cs.power <= 0f)
+                {
+                    d.holdStill = false; d.Collapse();
+                    foreach (var q in d.ValidParts()) q.rb.AddForce((U.RandomUnit() * 6f + Vector3.up * 4f) * q.mass, ForceMode.Impulse);
+                }
+                else if (cs.power < 2f) Explosions.Explode(at, cs.power, 7f, 70, "Granada");
+                else Explosions.Explode(at, cs.power, 9f, 25, "C4");
+                float worst = 0f, gap = 0f; int worstBad = 0;
+                for (int k = 0; k < 12; k++)
+                {
+                    yield return new WaitForSeconds(0.25f);
+                    float s = d.SkinStretch(out int bad);
+                    if (s > worst) { worst = s; worstBad = bad; }
+                    foreach (var q in d.ValidParts())
+                        if (q.parentPart && q.joint != null && q.def.joint != null)
+                        {
+                            var anc = q.def.joint.anchor;
+                            gap = Mathf.Max(gap, Vector3.Distance(q.parentPart.Xform.Apply(anc - q.parentPart.def.pos), q.Xform.Apply(anc - q.def.pos)));
+                        }
+                }
+                Debug.Log($"[explosão] {tag}: junta aberta máx={gap * 100f:F1} cm");
+                int frags = 0, cut = 0, gone = 0; var names = new List<string>();
+                foreach (var kv in d.parts)
+                {
+                    var q = kv.Value; if (!q) continue;
+                    if (q.fragment) frags++;
+                    if (q.destroyed) { gone++; names.Add(kv.Key + "(destr)"); }
+                    else if (q.cutHere) { cut++; names.Add(kv.Key + "(corte)"); }
+                }
+                Debug.Log($"[explosão] {tag}: esticamento máx={worst:F1}x (triângulos em fita: {worstBad}) fragmentos={frags} cortes={cut} destruídas={gone} [{string.Join(", ", names)}] {d.StatusText()}");
+                Check(worstBad == 0, $"{tag}: pele sem fitas ({worstBad} triângulos com aresta > 12 cm esticada > 4x; máx {worst:F1}x)");
+                if (cam != null && run == 0)
+                {
+                    var c = d.parts["pelvis"].transform.position;
+                    yield return Snap(cam, c, new Vector3(1.8f, 1.4f, 2.0f), dir, cs.name + "_1depois");
+                    yield return Snap(cam, c, new Vector3(-1.6f, 2.0f, -1.2f), dir, cs.name + "_2cima");
+                }
+            }
+        Debug.Log($"== EXPLOSÃO: {fails} falha(s)");
+        Application.Quit();
+    }
+
+    static IEnumerator Snap(Camera cam, Vector3 center, Vector3 off, string dir, string name)
+    {
+        cam.transform.position = center + off; cam.transform.rotation = Quaternion.LookRotation(center - cam.transform.position);
+        yield return new WaitForEndOfFrame();
+        ScreenCapture.CaptureScreenshot(Path.Combine(dir, name + ".png"));
+        yield return null;
+    }
+}
+
+/// Armas novas e corda do arpão (--weapontest): pendência 03, com critério de falha.
+public class WeaponTest : MonoBehaviour
+{
+    int fails;
+    void Check(bool ok, string what) { Debug.Log((ok ? "  OK    " : "  FALHA ") + what); if (!ok) fails++; }
+
+    static void Select(string id) => Game.player.SelectWeapon(Weapons.LIST.IndexOf(Weapons.ById(id)));
+
+    static Arrow Shoot(string model, Prof prof, float energy, float speed, Vector3 from, Vector3 at, bool tether)
+    {
+        var a = new GameObject(model).AddComponent<Arrow>();
+        a.tether = tether;
+        a.Launch(from, (at - from).normalized * speed, energy, null, prof, model);
+        return a;
+    }
+
+    static int Wounds(Dummy d) { int n = 0; foreach (var p in d.ValidParts()) n += p.wounds.Count; return n; }
+
+    IEnumerator Start()
+    {
+        yield return new WaitForSeconds(0.6f);
+        foreach (var od in Game.dummies) if (od) Destroy(od.gameObject);
+        Game.dummies.Clear();
+        var pl = Game.player;
+        // ---- arpão no boneco: puxão
+        var d = Game.main.SpawnDummy(new Vector3(0f, 0.005f, -5f), Quaternion.identity);
+        d.holdStill = true;
+        yield return new WaitForSeconds(0.4f);
+        Select("harpoon");
+        yield return new WaitForSeconds(0.3f);
+        Shoot("harpoon_bolt", Weapons.P_HARPOON, 520f, 64f, pl.RopeOrigin, d.parts["chest"].transform.position, true);
+        yield return new WaitForSeconds(0.5f);
+        var rope = Object.FindAnyObjectByType<HarpoonRope>();
+        Check(rope != null, "arpão cravado no boneco prende a corda");
+        if (rope != null)
+        {
+            float d0 = Vector3.Distance(pl.transform.position, d.parts["chest"].transform.position);
+            HarpoonRope.testPull = true;
+            yield return new WaitForSeconds(3f);
+            HarpoonRope.testPull = false;
+            float d1 = Vector3.Distance(pl.transform.position, d.parts["chest"].transform.position);
+            Debug.Log($"[arpão] boneco: distância {d0:F1} m -> {d1:F1} m");
+            Check(d1 < d0 - 2f, $"segurar o direito puxa o corpo ({d0:F1} -> {d1:F1} m)");
+            Check(d1 > 0.6f, "o corpo para perto do jogador (corda curta não puxa mais)");
+            Select("pistol");
+            yield return new WaitForSeconds(0.9f);
+            Check(Object.FindAnyObjectByType<HarpoonRope>() == null, "trocar de arma solta a corda");
+        }
+        // ---- arpão na parede: puxa o jogador
+        Select("harpoon");
+        yield return new WaitForSeconds(0.3f);
+        var hit = Phys.Ray(pl.RopeOrigin, pl.RopeOrigin + Vector3.right * 60f, Game.L_WORLD);
+        Check(hit.hit, "parede à direita para o teste");
+        if (hit.hit)
+        {
+            var p0 = pl.transform.position;
+            Shoot("harpoon_bolt", Weapons.P_HARPOON, 520f, 64f, pl.RopeOrigin, hit.position, true);
+            yield return new WaitForSeconds(Vector3.Distance(p0, hit.position) / 64f + 0.4f);
+            Check(Object.FindAnyObjectByType<HarpoonRope>() != null, "arpão cravado na parede prende a corda");
+            HarpoonRope.testPull = true;
+            yield return new WaitForSeconds(2f);
+            HarpoonRope.testPull = false;
+            float moved = Vector3.Dot(pl.transform.position - p0, Vector3.right);
+            Debug.Log($"[arpão] parede: jogador andou {moved:F1} m na direção do arpão");
+            Check(moved > 1.5f, $"corda na parede puxa o jogador ({moved:F1} m)");
+            pl.transform.position = p0;
+            Select("pistol");
+            yield return new WaitForSeconds(0.9f);
+        }
+        // ---- virote cravado segue o pedaço cortado
+        Destroy(d.gameObject); Game.dummies.Clear();
+        d = Game.main.SpawnDummy(new Vector3(0f, 0.005f, -5f), Quaternion.identity);
+        d.holdStill = true;
+        yield return new WaitForSeconds(0.4f);
+        var fa = d.parts["forearm_r"];
+        var target = fa.Xform.Apply(new Vector3(0f, -0.07f, 0f));
+        var bolt = Shoot("bolt", Weapons.P_BOLT, 300f, 78f, target + new Vector3(0f, 0.05f, 3f), target, false);
+        yield return new WaitForSeconds(0.25f);
+        Check(bolt != null && bolt.stuck && bolt.transform.parent == fa.transform, "virote crava no antebraço");
+        if (bolt != null && bolt.stuck)
+        {
+            d.CutAt(fa, fa.Xform.Apply(new Vector3(0f, 0.05f, 0f)), Vector3.right, 0f);
+            yield return null;
+            var parentPart = bolt.transform.parent ? bolt.transform.parent.GetComponent<DummyPart>() : null;
+            Check(parentPart != null && parentPart.fragment, "virote vai junto com o pedaço cortado");
+        }
+        // ---- pistola de pregos, machadinha e besta acertam e ferem
+        foreach (var (model, prof, e, v, label) in new[] {
+            ("nail", Weapons.P_NAIL, 95f, 48f, "prego"), ("hatchet", Weapons.P_HATCHET, 260f, 17f, "machadinha"), ("bolt", Weapons.P_BOLT, 300f, 78f, "virote") })
+        {
+            Destroy(d.gameObject); Game.dummies.Clear();
+            d = Game.main.SpawnDummy(new Vector3(0f, 0.005f, -2f), Quaternion.identity);
+            d.holdStill = true;
+            yield return new WaitForSeconds(0.4f);
+            int w0 = Wounds(d);
+            var at = d.parts["abdomen"].transform.position;
+            Shoot(model, prof, e, v, at + new Vector3(0f, 0.15f, 2.5f), at, false);
+            yield return new WaitForSeconds(0.6f);
+            Check(Wounds(d) > w0, $"{label} acerta e fere o boneco");
+        }
+        Check(MeshStore.Weapon("nailgun") != null && MeshStore.Weapon("hatchet") != null && MeshStore.Weapon("nail") != null, "modelos novos no arquivo de armas");
+        foreach (var snd in new[] { "crossbow", "harpoon", "nailgun", "winch", "crossbow_load", "harpoon_load" })
+            Check(Game.sfx.Has(snd), $"som próprio: {snd}");
+        Debug.Log($"== ARMAS: {fails} falha(s)");
+        Application.Quit();
+    }
+}
+
+/// Levantar do chão (--getuptest --shots-getup=<pasta>): pendência 08. De bruços e de costas, várias vezes; mede tempo,
+/// giro máximo, "travadas" no meio do movimento (o levantar antigo parava em cada pose) e escorregão dos apoios.
+public class GetUpTest : MonoBehaviour
+{
+    int fails;
+    void Check(bool ok, string what) { Debug.Log((ok ? "  OK    " : "  FALHA ") + what); if (!ok) fails++; }
+
+    IEnumerator Start()
+    {
+        yield return new WaitForSeconds(0.6f);
+        string dir = "";
+        foreach (var a in System.Environment.GetCommandLineArgs()) if (a.StartsWith("--shots-getup=")) dir = a.Substring(14);
+        Camera cam = null;
+        if (dir != "")
+        {
+            Directory.CreateDirectory(dir);
+            var go = new GameObject("getupcam"); cam = go.AddComponent<Camera>();
+            cam.fieldOfView = 50; cam.nearClipPlane = 0.03f; go.AddComponent<MirrorCamera>(); cam.depth = 10;
+        }
+        int ok = 0, runs = 8;
+        float worstW = 0f, worstSlide = 0f, tMin = 99f, tMax = 0f; int stallWorst = 0;
+        for (int run = 0; run < runs; run++)
+        {
+            foreach (var od in Game.dummies) if (od) Destroy(od.gameObject);
+            Game.dummies.Clear();
+            var d = Game.main.SpawnDummy(new Vector3(0f, 0.005f, -5f), Quaternion.Euler(0, run * 37f, 0));
+            d.holdStill = true;
+            yield return new WaitForSeconds(0.4f);
+            // de bruços nas rodadas pares, de costas nas ímpares
+            var fwd = d.transform.forward * (run % 2 == 0 ? 1f : -1f);
+            d.Collapse();
+            d.parts["chest"].rb.AddForce(fwd * 40f, ForceMode.Impulse);
+            yield return new WaitForSeconds(2.5f);
+            d.StartGetUp();
+            if (!d.gettingUp) { Check(false, $"rodada {run}: começou a levantar"); continue; }
+            var lastRot = new Dictionary<DummyPart, Quaternion>();
+            var lastPos = new Dictionary<DummyPart, Vector3>();
+            float t = 0f, maxW = 0f, slide = 0f; int stalls = 0; string slideAt = "", wAt = "";
+            int shot = 0; float nextShot = 0f;
+            bool snaps = cam != null && run < 2;
+            while (d.gettingUp && t < 12f)
+            {
+                yield return new WaitForFixedUpdate();
+                t += Time.fixedDeltaTime;
+                float sumW = 0f; int n = 0;
+                foreach (var p in d.ValidParts())
+                {
+                    if (p.severed) continue;
+                    var q = p.transform.rotation; var pos = p.transform.position;
+                    if (lastRot.TryGetValue(p, out var q0) && t > 0.1f)
+                    {
+                        float w = Quaternion.Angle(q0, q) * Mathf.Deg2Rad / Time.fixedDeltaTime;
+                        if (w > maxW) { maxW = w; wAt = $"{p.partId}@{d.GetUpElapsed:F2}s"; }
+                        sumW += w; n++;
+                        // mão ou pé apoiado no chão: quanto ele desliza
+                        if ((p.partId.StartsWith("hand") || p.partId.StartsWith("foot")) && pos.y < p.PartRadius() + 0.015f && lastPos[p].y < p.PartRadius() + 0.015f)
+                        {
+                            var dv = pos - lastPos[p]; dv.y = 0f;
+                            float sv = dv.magnitude / Time.fixedDeltaTime;
+                            if (sv > slide) { slide = sv; slideAt = $"{p.partId}@{d.GetUpElapsed:F2}s"; }
+                        }
+                    }
+                    lastRot[p] = q; lastPos[p] = pos;
+                }
+                // "travada": o corpo inteiro quase parado no meio do levantar
+                if (n > 0 && t > 0.4f && t < 2.6f && sumW / n < 0.12f) stalls++;
+                if (snaps && t >= nextShot && shot < 8)
+                {
+                    nextShot += 0.5f;
+                    var c = d.parts["pelvis"].transform.position;
+                    var side = Quaternion.Euler(0, run * 37f + 90f, 0) * Vector3.forward;
+                    cam.transform.position = c + side * 2.2f + Vector3.up * 0.5f;
+                    cam.transform.rotation = Quaternion.LookRotation(c + Vector3.up * 0.2f - cam.transform.position);
+                    yield return new WaitForEndOfFrame();
+                    ScreenCapture.CaptureScreenshot(Path.Combine(dir, $"levantar_{(run == 0 ? "brucos" : "costas")}_{shot}.png"));
+                    shot++;
+                }
+            }
+            bool stood = d.state == Dummy.State.STANDING && !d.gettingUp;
+            if (stood) { ok++; tMin = Mathf.Min(tMin, t); tMax = Mathf.Max(tMax, t); }
+            worstW = Mathf.Max(worstW, maxW); worstSlide = Mathf.Max(worstSlide, slide); stallWorst = Mathf.Max(stallWorst, stalls);
+            Debug.Log($"[levantar] rodada {run} ({(run % 2 == 0 ? "de bruços" : "de costas")}): em pé={stood} tempo={t:F2}s giro máx={maxW:F1} rad/s travadas={stalls} deslize apoio={slide:F2} m/s ({slideAt}) giro em {wAt} pelve y={d.parts["pelvis"].transform.position.y:F2}");
+        }
+        Check(ok == runs, $"levantou em {ok}/{runs} tentativas");
+        Check(tMin >= 1.8f && tMax <= 4.6f, $"tempo do levantar entre 1,8 e 4,6 s (min {tMin:F2}, máx {tMax:F2})");
+        // ~900°/s: puxão rápido de braço humano; acima disso é a IK trocando de solução
+        Check(worstW < 16f, $"sem giro brusco de junta (máx {worstW:F1} rad/s)");
+        Check(stallWorst <= 2, $"movimento contínuo, sem travar entre as poses ({stallWorst} quadros parados no meio)");
+        Check(worstSlide < 0.6f, $"mão/pé apoiado não escorrega (máx {worstSlide:F2} m/s)");
+
+        // ---- sem a perna: tenta, cai e rasteja
+        {
+            foreach (var od in Game.dummies) if (od) Destroy(od.gameObject);
+            Game.dummies.Clear();
+            var d = Game.main.SpawnDummy(new Vector3(0f, 0.005f, -5f), Quaternion.identity);
+            yield return new WaitForSeconds(0.4f);
+            var sh = d.parts["shin_l"];
+            d.CutAt(sh, sh.Xform.Apply(new Vector3(0f, 0.05f, 0f)), Vector3.right, 0f);
+            // torniquete: o teste é do comportamento, não da hemorragia
+            d.parts["thigh_l"].tourniquet = true;
+            float t = 0f; bool tried = false, crawled = false;
+            while (t < 45f && !(tried && crawled))
+            {
+                yield return new WaitForSeconds(0.25f); t += 0.25f;
+                d.pain = Mathf.Min(d.pain, 0.3f); d.acutePain = 0f;
+                if (d.LegTries > 0) tried = true;
+                if (tried && d.action == "crawl") crawled = true;
+            }
+            Debug.Log($"[sem perna] tentou levantar={tried} ({d.LegTries}x) rastejou depois={crawled} t={t:F0}s estado={d.StatusText()}");
+            Check(tried, "sem um pé: tenta levantar");
+            Check(crawled, "depois de não aguentar o peso, se arrasta com os braços");
+        }
+        Debug.Log($"== LEVANTAR: {fails} falha(s)");
+        Application.Quit();
+    }
+}

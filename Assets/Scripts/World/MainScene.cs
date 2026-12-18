@@ -46,6 +46,9 @@ public class MainScene : MonoBehaviour
         if (Game.gaitTest) gameObject.AddComponent<GaitTest>();
         if (Game.cutTest) gameObject.AddComponent<CutTest>();
         if (Game.woundTest) gameObject.AddComponent<WoundTest>();
+        if (Game.blastTest) gameObject.AddComponent<BlastTest>();
+        if (Game.weaponTest) gameObject.AddComponent<WeaponTest>();
+        if (Game.getUpTest) gameObject.AddComponent<GetUpTest>();
     }
 
     void SpawnDefaults()
